@@ -18,9 +18,10 @@ impl Config {
         .with_context(|| format!("mounting tmpfs on {}", target))
     }
 
-    fn mount_source(&self, source: &str, target: &str) -> Result<()> {
+    fn mount_source(&self, source: &str, target: &str, read_only: bool) -> Result<()> {
         let fs: &str = if source == "mem" { "tmpfs" } else { &self.fs_type(source)? };
-        nix::mount::mount(Some(source), target, Some(fs), nix::mount::MsFlags::empty(), None::<&str>)
+        let flags = if read_only { nix::mount::MsFlags::MS_RDONLY } else { nix::mount::MsFlags::empty() };
+        nix::mount::mount(Some(source), target, Some(fs), flags, None::<&str>)
             .with_context(|| format!("mounting {} on {}", source, target))
     }
 
@@ -33,6 +34,17 @@ impl Config {
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty())
             .collect();
+
+        // The source for loop-mounted content is mounted read-only, except when the topmost
+        // layer is a writable loop-mounted filesystem image (e.g. ext4) for persistent storage
+        // instead of a memory-backed `mem` layer, which is the only case that needs RW.
+        let last_part = parts.last().map(|p| p.trim().to_string()).unwrap_or_default();
+        let last_part_is_rw_image = last_part.contains(':')
+            && {
+                let idx = last_part.find(':').unwrap();
+                let after = last_part[idx + 1..].trim();
+                !after.ends_with(".sfs")
+            };
 
         // If the rootfs is prefixed with `mem:`, then `/live` should be tmpfs and all sfs component files should be copied there before loop-mounting to /.parts.
         let copy_up = root.starts_with("mem:");
@@ -64,7 +76,8 @@ impl Config {
                     };
                     live_mounted = true;
                     live_mounts.push(source_mnt.clone());
-                    self.mount_source(&before, &source_mnt)?;
+                    let source_read_only = before != "mem" && !(part == last_part && last_part_is_rw_image);
+                    self.mount_source(&before, &source_mnt, source_read_only)?;
                     source_mnt
                 };
                 live = source_mnt.clone();
@@ -124,7 +137,7 @@ impl Config {
                     self.mount_loop(&part, &target, "squashfs")?;
                     content_mounts.push(target.clone());
                 } else {
-                    self.mount_source(&part, &target)?;
+                    self.mount_source(&part, &target, false)?;
                     storage_mount = Some(target.clone());
                 }
                 mounted.push((part.clone(), target));
