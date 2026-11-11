@@ -102,7 +102,7 @@ impl Config {
 
     pub(crate) fn mount_loop(&self, file: &str, target: &str, fstype: &str) -> Result<()> {
         // Set up a loop device for the backing file before mounting, like /sbin/mount does.
-        let backing = fs::OpenOptions::new().read(true).write(true).open(file)?;
+        let backing = fs::OpenOptions::new().read(true).open(file)?;
         let backing_fd = backing.into_raw_fd();
         let loop_dev = self.get_free_loop_dev()?;
         let lfd = fs::OpenOptions::new().read(true).write(true).open(&loop_dev)?.into_raw_fd();
@@ -132,7 +132,7 @@ impl Config {
             Some(loop_dev.as_str()),
             target,
             Some(fstype),
-            nix::mount::MsFlags::empty(),
+            nix::mount::MsFlags::MS_RDONLY,
             None::<&str>,
         )
         .with_context(|| format!("loop-mounting {} from {} on {}", fstype, file, target));
