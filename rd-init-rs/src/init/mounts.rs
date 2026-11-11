@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::Config;
@@ -23,6 +24,19 @@ impl Config {
         let flags = if read_only { nix::mount::MsFlags::MS_RDONLY } else { nix::mount::MsFlags::empty() };
         nix::mount::mount(Some(source), target, Some(fs), flags, None::<&str>)
             .with_context(|| format!("mounting {} on {}", source, target))
+    }
+
+    /// Mount point for a content part backed by an SFS layer: the `.sfs` suffix is replaced
+    /// with the layer's last modified timestamp, read as a 32-bit little-endian integer at
+    /// offset 8 of the SFS file, e.g. `00-root.sfs` mounts at `/.parts/00-root.1794424981`.
+    fn sfs_mount_point(&self, file: &str) -> Result<String> {
+        let file_name = file.rsplit('/').next().unwrap().to_string();
+        let stem = file_name.strip_suffix(".sfs").unwrap_or(&file_name).to_string();
+        let mut f = fs::File::open(file).with_context(|| format!("opening {} for SFS timestamp", file))?;
+        let mut header = [0u8; 12];
+        f.read_exact(&mut header).with_context(|| format!("reading SFS timestamp from {}", file))?;
+        let timestamp = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+        Ok(format!("/.parts/{}.{}", stem, timestamp))
     }
 
     pub(crate) fn mount_root(&mut self, root: &str) -> Result<()> {
@@ -112,7 +126,11 @@ impl Config {
 
                 for file in files {
                     let file_name = file.rsplit('/').next().unwrap().to_string();
-                    let target = format!("/.parts/{}", file_name);
+                    let target = if file.ends_with(".sfs") {
+                        self.sfs_mount_point(&file)?
+                    } else {
+                        format!("/.parts/{}", file_name)
+                    };
                     if let Some(parent) = Path::new(&target).parent() {
                         fs::create_dir_all(parent)?;
                     }
@@ -129,7 +147,11 @@ impl Config {
                     mounted.push((part.clone(), target));
                 }
             } else {
-                let target = format!("/.parts/{}", part);
+                let target = if part.ends_with(".sfs") {
+                    self.sfs_mount_point(&part)?
+                } else {
+                    format!("/.parts/{}", part)
+                };
                 fs::create_dir_all(&target)?;
                 if part == "mem" {
                     self.mount_tmpfs(&target)?;
