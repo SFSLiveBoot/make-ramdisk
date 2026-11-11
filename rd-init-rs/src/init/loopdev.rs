@@ -100,9 +100,9 @@ impl Config {
         anyhow::bail!("no free loop device available")
     }
 
-    pub(crate) fn mount_loop(&self, file: &str, target: &str, fstype: &str) -> Result<()> {
+    pub(crate) fn mount_loop(&self, file: &str, target: &str, fstype: &str, read_only: bool) -> Result<()> {
         // Set up a loop device for the backing file before mounting, like /sbin/mount does.
-        let backing = fs::OpenOptions::new().read(true).open(file)?;
+        let backing = if read_only { fs::OpenOptions::new().read(true).open(file)? } else { fs::OpenOptions::new().read(true).write(true).open(file)? };
         let backing_fd = backing.into_raw_fd();
         let loop_dev = self.get_free_loop_dev()?;
         let lfd = fs::OpenOptions::new().read(true).write(true).open(&loop_dev)?.into_raw_fd();
@@ -132,7 +132,7 @@ impl Config {
             Some(loop_dev.as_str()),
             target,
             Some(fstype),
-            nix::mount::MsFlags::MS_RDONLY,
+            if read_only { nix::mount::MsFlags::MS_RDONLY } else { nix::mount::MsFlags::empty() },
             None::<&str>,
         )
         .with_context(|| format!("loop-mounting {} from {} on {}", fstype, file, target));

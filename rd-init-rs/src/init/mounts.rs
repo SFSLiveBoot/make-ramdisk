@@ -66,6 +66,7 @@ impl Config {
                 let before = part[..idx].trim().to_string();
                 let after = part[idx + 1..].trim().to_string();
 
+                let source_read_only = !(before == "mem" || last_part_is_rw_image);
                 let source_mnt = if before.is_empty() {
                     live.clone()
                 } else {
@@ -76,7 +77,6 @@ impl Config {
                     };
                     live_mounted = true;
                     live_mounts.push(source_mnt.clone());
-                    let source_read_only = before != "mem" && !(part == last_part && last_part_is_rw_image);
                     self.mount_source(&before, &source_mnt, source_read_only)?;
                     source_mnt
                 };
@@ -122,9 +122,10 @@ impl Config {
                     } else {
                         self.fs_type(&file)?
                     };
-                    self.mount_loop(&file, &target, &fstype)?;
+                    let loop_read_only = !(part == last_part && last_part_is_rw_image);
+                    self.mount_loop(&file, &target, &fstype, loop_read_only)?;
                     content_mounts.push(target.clone());
-                    storage_mount = Some(source_mnt.clone());
+                    storage_mount = Some(if loop_read_only { source_mnt.clone() } else { target.clone() });
                     mounted.push((part.clone(), target));
                 }
             } else {
@@ -134,7 +135,7 @@ impl Config {
                     self.mount_tmpfs(&target)?;
                     storage_mount = Some(target.clone());
                 } else if part.ends_with(".sfs") {
-                    self.mount_loop(&part, &target, "squashfs")?;
+                    self.mount_loop(&part, &target, "squashfs", true)?;
                     content_mounts.push(target.clone());
                 } else {
                     self.mount_source(&part, &target, false)?;
