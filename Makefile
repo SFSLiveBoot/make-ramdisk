@@ -166,6 +166,10 @@ TEST_RW_IMG:=pstrg.img
 OVMF_FD?=/usr/share/qemu/OVMF.fd
 
 TEST_STORAGE_DEV?=mem
+## alt1: use fs image as file on /live partition for persitant storage
+# TEST_STORAGE_DEV=:$(TEST_RW_IMG)
+## alt2: use separate block device for persitant storage
+# TEST_STORAGE_DEV=/dev/vdb
 KVM_ROOT?=/dev/vda1:*.sfs+:extras/*.sfs+$(TEST_STORAGE_DEV)
 KVM_APPEND=root=$(KVM_ROOT) quiet console=ttyS0 panic=-1 debug
 KVM_OPTS=-nographic -m 512 -no-reboot
@@ -251,7 +255,7 @@ mrproper: clean
 test:	$(RAMDISK) $(TEST_IMG) $(TEST_PFLASH)
 	test -z $(REMOVE_RD_DIR) || $(RM) -r $(RD_DIR)
 	# should finish in 3-4 minutes
-	kvm -kernel /boot/vmlinuz-$(KVERS) -initrd $(RAMDISK) -drive if=virtio,file=$(TEST_IMG) -drive if=pflash,file=$(TEST_PFLASH) -append "$(KVM_APPEND)" $(KVM_OPTS)
+	kvm -kernel /boot/vmlinuz-$(KVERS) -initrd $(RAMDISK) -drive if=virtio,file=$(TEST_IMG) -drive if=virtio,file=$(TEST_RW_IMG) -drive if=pflash,file=$(TEST_PFLASH) -append "$(KVM_APPEND)" $(KVM_OPTS)
 
 $(TEST_ROOT_SFS):
 	mksquashfs - $@ -p "/ d 0755 0 0" -p "bin d 0755 0 0" -p "bin/busybox f 0755 0 0 cat $$(which busybox)" -p "bin/sh s 0755 0 0 busybox" -p "bin/printf s 0755 0 0 busybox" -p "bin/poweroff s 0755 0 0 busybox" -p "sbin d 0755 0 0" -p "sbin/init s 0755 0 0 ../bin/busybox" -p "usr s 0755 0 0 ." -p "etc d 0755 0 0" -p "etc/inittab f 0644 0 0 echo ::respawn:/bin/sh -c \"'printf \\\"[BAD-DEFAULT-CONFIG] inittab...\\\"; if read -t 10 _; then exec sh; else printf \\\"Shutting down..\\\"; poweroff; fi'\""
