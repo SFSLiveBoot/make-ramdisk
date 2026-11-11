@@ -162,9 +162,11 @@ TEST_PFLASH:=test.ovmf.fd
 TEST_ROOT_SFS:=00-root.sfs
 TEST_CONFIG_SFS:=15-config.sfs
 TEST_EXTRA_SFS:=50-extras.sfs
+TEST_RW_IMG:=pstrg.img
 OVMF_FD?=/usr/share/qemu/OVMF.fd
 
-KVM_ROOT?=/dev/vda1:*.sfs+:extras/*.sfs+mem
+TEST_STORAGE_DEV?=mem
+KVM_ROOT?=/dev/vda1:*.sfs+:extras/*.sfs+$(TEST_STORAGE_DEV)
 KVM_APPEND=root=$(KVM_ROOT) quiet console=ttyS0 panic=-1 debug
 KVM_OPTS=-nographic -m 512 -no-reboot
 
@@ -260,10 +262,14 @@ $(TEST_CONFIG_SFS):
 $(TEST_EXTRA_SFS):
 	mksquashfs - $@ -p "/ d 0755 0 0" -p "opt d 0755 0 0" -p "opt/app01 d 0755 0 0"
 
-$(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS)
+$(TEST_RW_IMG):
+	truncate -s 32M $@
+	mkfs.ext4 $@
+
+$(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) $(TEST_RW_IMG)
 	dd if=/dev/zero of=$@ bs=1024k seek=128 count=0
 	mformat -i $@ -F ::
-	mcopy -i $@ $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) ::
+	mcopy -i $@ $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_RW_IMG) ::
 	mmd -i $@ ::extras
 	mcopy -i $@ $(TEST_EXTRA_SFS) ::extras/
 

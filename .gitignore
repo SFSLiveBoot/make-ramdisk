@@ -2,3 +2,4 @@
 /test.*
 /rd-init-rs/target/
 /*.sfs
+/*.img
