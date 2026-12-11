@@ -46,7 +46,7 @@ init_udev () {
   test -e /dev/null || mknod /dev/null c 1 3
   test -e /dev/console || mknod /dev/console c 5 1
   test -e /dev/tty || mknod /dev/tty c 5 0
-  echo "udev_log=\"$udevl\"" >/etc/udev/udev.conf
+  echo "udev_log=$udevl" >/etc/udev/udev.conf
   test -z "$no_volid" || echo "# Disabled with no_volid" >/etc/udev/rules.d/vol_id.rules
   test ! -e /proc/sys/kernel/hotplug || echo >/proc/sys/kernel/hotplug
   test -n "`getpids udevd`" || udevd --daemon
