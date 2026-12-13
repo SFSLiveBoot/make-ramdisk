@@ -1,2 +1,4 @@
 /ramdisk*[0-9]
 /test.*
+/*.sfs
+/*.img

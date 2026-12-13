@@ -1,0 +1,1 @@
+::respawn:/bin/sh -c 'printf "[BAD-DEFAULT-CONFIG] inittab..."; if read -t 10 _; then exec sh; else printf "Shutting down.."; poweroff; fi'

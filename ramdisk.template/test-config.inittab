@@ -1,0 +1,1 @@
+::respawn:/bin/sh -c 'printf "[GOOD-CUSTOM-CONFIG apps: $(ls -d /opt/* 2>/dev/null)] Wait for 10 seconds to power off or press Enter for shell..."; if read -t 10 _; then exec sh; else printf "Shutting down.."; poweroff; fi'

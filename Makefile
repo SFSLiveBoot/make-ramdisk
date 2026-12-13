@@ -156,12 +156,21 @@ endif
 
 TEST_IMG:=test.img
 TEST_PFLASH:=test.ovmf.fd
-TEST_SFS:=test.sfs
+TEST_ROOT_SFS:=00-root.sfs
+TEST_CONFIG_SFS:=15-config.sfs
+TEST_EXTRA_SFS:=50-extras.sfs
+TEST_RW_IMG:=pstrg.img
+TEST_STAGE:=test.stage
 OVMF_FD?=/usr/share/qemu/OVMF.fd
 
-KVM_ROOT?=/dev/vda1:$(TEST_SFS)+mem
-KVM_APPEND=root=$(KVM_ROOT) quiet console=ttyS0
-KVM_OPTS=-nographic -m 512
+TEST_STORAGE_DEV?=mem
+## alt1: use fs image as file on /live partition for persitant storage
+# TEST_STORAGE_DEV=:$(TEST_RW_IMG)
+## alt2: use separate block device for persitant storage
+# TEST_STORAGE_DEV=/dev/vdb
+KVM_ROOT?=/dev/vda1:*.sfs+:extras/*.sfs+$(TEST_STORAGE_DEV)
+KVM_APPEND=root=$(KVM_ROOT) quiet console=ttyS0 panic=-1 debug
+KVM_OPTS=-nographic -m 512 -no-reboot
 
 ifdef KVM_ROOT_SMB
 KVM_ROOT=smb://%@$(KVM_ROOT_SMB)/*.sfs+:$(lastword $(subst :, ,$(KVM_ROOT_SMB)))/\$$arch/*kernel-\$$kver.sfs+mem
@@ -243,15 +252,32 @@ mrproper: clean
 
 test:	$(RAMDISK) $(TEST_IMG) $(TEST_PFLASH)
 	test -z $(REMOVE_RD_DIR) || $(RM) -r $(RD_DIR)
-	kvm -kernel /boot/vmlinuz-$(KVERS) -initrd $(RAMDISK) -drive if=virtio,file=$(TEST_IMG) -drive if=pflash,file=$(TEST_PFLASH) -append "$(KVM_APPEND)" $(KVM_OPTS)
+	# should finish in 3-4 minutes
+	kvm -kernel /boot/vmlinuz-$(KVERS) -initrd $(RAMDISK) -drive if=virtio,file=$(TEST_IMG) -drive if=virtio,file=$(TEST_RW_IMG) -drive if=pflash,file=$(TEST_PFLASH) -append "$(KVM_APPEND)" $(KVM_OPTS)
 
-$(TEST_SFS):
-	mksquashfs - $@ -p "/ d 0755 0 0" -p "bin d 0755 0 0" -p "bin/busybox f 0755 0 0 cat $$(which busybox)" -p "bin/sh s 0755 0 0 busybox" -p "bin/init s 0755 0 0 busybox" -p "sbin s 0755 0 0 bin" -p "usr s 0755 0 0 ." -p "etc d 0755 0 0" -p "etc/inittab f 0644 0 0 echo ::respawn:/bin/sh"
+$(TEST_ROOT_SFS): ramdisk.template/test-root.inittab
+	rm -rf $(TEST_STAGE) && mkdir -p $(TEST_STAGE)/etc
+	cat $< >$(TEST_STAGE)/etc/inittab
+	mksquashfs $(TEST_STAGE) $@ -noappend -p "bin d 0755 0 0" -p "bin/busybox f 0755 0 0 cat $$(which busybox)" -p "bin/sh s 0755 0 0 busybox" -p "bin/printf s 0755 0 0 busybox" -p "bin/poweroff s 0755 0 0 busybox" -p "sbin d 0755 0 0" -p "sbin/init s 0755 0 0 ../bin/busybox" -p "usr s 0755 0 0 ."
 
-$(TEST_IMG): $(TEST_SFS)
+$(TEST_CONFIG_SFS): ramdisk.template/test-config.inittab
+	rm -rf $(TEST_STAGE) && mkdir -p $(TEST_STAGE)/etc
+	cat $< >$(TEST_STAGE)/etc/inittab
+	mksquashfs $(TEST_STAGE) $@ -noappend
+
+$(TEST_EXTRA_SFS):
+	mksquashfs - $@ -p "/ d 0755 0 0" -p "opt d 0755 0 0" -p "opt/app01 d 0755 0 0" -p "opt/app01/README f 0644 0 0 echo app01 from $(TEST_EXTRA_SFS)"
+
+$(TEST_RW_IMG):
+	truncate -s 32M $@
+	mkfs.ext4 $@
+
+$(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) $(TEST_RW_IMG)
 	dd if=/dev/zero of=$@ bs=1024k seek=128 count=0
 	mformat -i $@ -F ::
-	mcopy -i $@ $(TEST_SFS) ::
+	mcopy -i $@ $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_RW_IMG) ::
+	mmd -i $@ ::extras
+	mcopy -i $@ $(TEST_EXTRA_SFS) ::extras/
 
 $(TEST_PFLASH):
 	cp $(OVMF_FD) $@
