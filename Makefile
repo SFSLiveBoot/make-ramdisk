@@ -278,6 +278,10 @@ $(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) $(TEST_RW_IMG
 	mcopy -i $@ $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_RW_IMG) ::
 	mmd -i $@ ::extras
 	mcopy -i $@ $(TEST_EXTRA_SFS) ::extras/
+	# add SHA256SUMS with checksums of used .sfs files to verify them on boot
+	sha256sum $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) >$(CURDIR)/SHA256SUMS.test
+	mcopy -i $@ $(CURDIR)/SHA256SUMS.test ::SHA256SUMS
+	$(RM) $(CURDIR)/SHA256SUMS.test
 
 $(TEST_PFLASH):
 	cp $(OVMF_FD) $@

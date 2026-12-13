@@ -15,6 +15,7 @@ wpa_conf="/etc/wpa.conf"
 dev_console="dev/console"
 ntfs3g_opts="rw,uid=0,gid=4,fmask=0137,dmask=0027"
 running_config="/run/running-config"
+sha_sums_file="SHA256SUMS"
 
 #
 # functions
@@ -321,6 +322,60 @@ prepare_file() {
        return 1
     ;;
   esac
+}
+
+# verify checksums of used files against $sha_sums_file (default: SHA256SUMS)
+# located in the source directory of the file (or one of its parent dirs).
+# check_file_sums path1 path2 ...
+# paths stored in $sha_sums_file are relative to the directory containing it,
+# so the path used for verification is corrected to the real file path.
+check_file_sums() {
+  local fname base line sum ok failed entry sums_dir sha_prog
+  sha_prog="$(command -v sha256sum || echo /bin/busybox)"
+  for fname;do
+    base="${fname##*/}"
+    # look for SHA256SUMS in the file's directory and its parents
+    sums_dir="${fname%/*}"
+    test "$sums_dir" = "$fname" && sums_dir="."
+    while :;do
+      test -r "$sums_dir/$sha_sums_file" && break
+      test "$sums_dir" = "/" -o "$sums_dir" = "." && break
+      sums_dir="${sums_dir%/*}"
+      test -n "$sums_dir" || sums_dir="/"
+    done
+    test -r "$sums_dir/$sha_sums_file" || continue
+    # find the entry for this file in SHA256SUMS (match by basename,
+    # ignoring any directory prefix stored in the sums file)
+    line="$(awk -v f="$base" '{n=$NF; sub(/^.*\//,"",n); if(n==f){print; exit}}' "$sums_dir/$sha_sums_file")"
+    test -n "$line" || {
+      echo "WARNING: no $sha_sums_file entry for $base" >&2
+      continue
+    }
+    sum="${line%% *}"
+    ok="no"
+    # correct the path: entry path may differ from the real file path,
+    # try the real path first, then the path as written in $sha_sums_file
+    entry="${line#*  }"
+    printf "Checking %s .. " "$base" >&2
+    if test -e "$fname" && echo "$sum  $fname" | "$sha_prog" -c - >/dev/null 2>&1;then
+      ok="yes"
+    elif test -e "$sums_dir/$entry" && echo "$line" | "$sha_prog" -c - >/dev/null 2>&1;then
+      ok="yes"
+    elif test -e "$sums_dir/$base" && echo "$sum  $sums_dir/$base" | "$sha_prog" -c - >/dev/null 2>&1;then
+      ok="yes"
+    fi
+    if test "$ok" = "yes";then
+      echo "OK" >&2
+    else
+      echo "FAILED" >&2
+      failed="${failed:+$failed }$base"
+    fi
+  done
+  test -z "$failed" || {
+    echo "sha256 checksum mismatch for: $failed" >&2
+    return 1
+  }
+  return 0
 }
 
 load_loop() {
@@ -635,6 +690,7 @@ chained_mount () {
               echo -n "Copying $n .."
               cp "$lastpath_file" /live
               echo "ok."
+              check_file_sums "/live/$n"
               lastpath_file="/live/$n"
             }
             n="${n%.[0-9a-z][0-9a-z]*}"
@@ -651,6 +707,7 @@ chained_mount () {
             echo -n "Copying $n .."
             cp "$lastpath_file" /live
             echo "ok."
+            check_file_sums "/live/$n"
             lastpath_file="/live/$n"
           }
           chained_mount "$lastpath_file" $mpt
@@ -816,6 +873,7 @@ copy_part() {
   test ! "x$copy_seconds" = "x0" || copy_size=""
   echo "ok. (${copy_seconds}s${copy_size:+, $(($copy_size/1024/$copy_seconds)) kB/s})" >&2
   test -z "$part_comp" || part_comp="$live/${part_comp##*/}"
+  test -z "$part_comp" || check_file_sums "$part_comp"
   echo "$part_comp"
 }
 
@@ -852,6 +910,7 @@ mount_root() {
   for part in $(str_split + $src);do
     part="$(expand_vars "$part")"
     for part_comp in $(prepare_file "$part" "$live${copy_up:+/src}");do
+      check_file_sums "$part_comp"
       test -z "$copy_up" || part_comp="$(copy_part "$live" "$part_comp")"
       test -z "$part_comp" || insert_root "$rr" "$part_comp"
     done
