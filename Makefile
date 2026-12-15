@@ -80,7 +80,9 @@ MODS=$(DISKMODS) $(FSMODS) $(OTHERMODS) $(USBMODS) $(VIDEOMODS)
 NORMMODS=yenta_socket $(CRYPTOMODS)
 
 MINPROGS=modprobe /usr/lib/klibc/bin/* $(wildcard /lib/libnss_files.so.* $(ARCH_LIB)/libnss_files.so.*) /sbin/{dmsetup,blkid} $(UDEVPROGS)
-NORMPROGS=rmmod halt busybox losetup $(call findprog,fdisk lspci lvm kexec) $(CRYPTOPROGS) $(VIDEOPROGS)
+# ssh-keygen: verify the ed25519 signature of SHA256SUMS given with the
+# cksum_pkey= kernel command line parameter
+NORMPROGS=rmmod halt busybox losetup $(call findprog,fdisk lspci lvm kexec) $(CRYPTOPROGS) $(VIDEOPROGS) ssh-keygen
 
 TPM_PROGS=tcsd
 TPM_MODS=$(basename $(basename $(shell find $(MODDIR) -name "tpm*.ko*")))
@@ -133,12 +135,6 @@ NET=1
 PROGS+=dropbear
 endif
 
-# CKSUM_SIG: add ssh-keygen needed to verify the ed25519 signature of
-# SHA256SUMS given with the cksum_pkey= kernel command line parameter
-ifdef CKSUM_SIG
-PROGS+=ssh-keygen
-endif
-
 ifdef NTFS
 PROGS+=$(NTFSPROGS) 
 FUSE=1
@@ -168,12 +164,10 @@ TEST_EXTRA_SFS:=50-extras.sfs
 TEST_RW_IMG:=pstrg.img
 TEST_STAGE:=test.stage
 OVMF_FD?=/usr/share/qemu/OVMF.fd
-# ed25519 key used by "make test CKSUM_SIG=1" to sign the SHA256SUMS of the
-# test image, so that the cksum_pkey= boot parameter can be tested
+# ed25519 key used by "make test" to sign the SHA256SUMS of the test
+# image, so that the cksum_pkey= boot parameter is always tested
 TEST_CKSUM_KEY?=$(CURDIR)/test-cksum.key
-ifdef CKSUM_SIG
 TEST_CKSUM_APPEND=cksum_pkey=$(shell awk '{print $$1"_"$$2}' $(TEST_CKSUM_KEY).pub)
-endif
 
 TEST_STORAGE_DEV?=mem
 ## alt1: use fs image as file on /live partition for persitant storage
@@ -287,7 +281,7 @@ $(TEST_RW_IMG):
 $(TEST_CKSUM_KEY):
 	ssh-keygen -t ed25519 -N "" -q -f $@
 
-$(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) $(TEST_RW_IMG) $(if $(CKSUM_SIG),$(TEST_CKSUM_KEY),)
+$(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) $(TEST_RW_IMG) $(TEST_CKSUM_KEY)
 	dd if=/dev/zero of=$@ bs=1024k seek=128 count=0
 	mformat -i $@ -F ::
 	mcopy -i $@ $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_RW_IMG) ::
@@ -296,11 +290,9 @@ $(TEST_IMG): $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) $(TEST_RW_IMG
 	# add SHA256SUMS with checksums of used .sfs files to verify them on boot
 	sha256sum $(TEST_ROOT_SFS) $(TEST_CONFIG_SFS) $(TEST_EXTRA_SFS) >$(CURDIR)/SHA256SUMS.test
 	mcopy -i $@ $(CURDIR)/SHA256SUMS.test ::SHA256SUMS
-ifdef CKSUM_SIG
 	# sign SHA256SUMS with the test key, to test the cksum_pkey= parameter
 	ssh-keygen -Y sign -f $(TEST_CKSUM_KEY) -n file $(CURDIR)/SHA256SUMS.test
 	mcopy -i $@ $(CURDIR)/SHA256SUMS.test.sig ::SHA256SUMS.sig
-endif
 	$(RM) $(CURDIR)/SHA256SUMS.test $(CURDIR)/SHA256SUMS.test.sig
 
 $(TEST_PFLASH):

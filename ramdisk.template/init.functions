@@ -368,7 +368,7 @@ verify_sums_sig() {
   test -r "$sums" || { echo "no $sums" >&2; return 1; }
   test -r "$sig" || { echo "no $sig" >&2; return 1; }
   command -v ssh-keygen >/dev/null 2>&1 || {
-    echo "ssh-keygen not found in ramdisk; rebuild it with CKSUM_SIG=1" >&2
+    echo "ssh-keygen not found in ramdisk" >&2
     return 1
   }
   # spaces of the public key are given as underscores on the command line
