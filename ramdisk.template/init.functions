@@ -16,6 +16,13 @@ dev_console="dev/console"
 ntfs3g_opts="rw,uid=0,gid=4,fmask=0137,dmask=0027"
 running_config="/run/running-config"
 sha_sums_file="SHA256SUMS"
+# cksum_pkey: ed25519 public key (ssh-keygen(1) format) used to verify the
+# signature of $sha_sums_file (the $sha_sums_file.sig file, created with
+# "ssh-keygen -Y sign -f <ed25519-key> -n file"). It can be set with the
+# cksum_pkey= kernel command line parameter (spaces given as underscores).
+# When set, the sums file must exist, its signature must verify with this
+# key, and every used file must have an entry in it, else boot fails.
+#cksum_pkey=""
 
 #
 # functions
@@ -324,30 +331,112 @@ prepare_file() {
   esac
 }
 
+# find the directory containing $sha_sums_file for the given file: search
+# the file's directory and its parent directories. Echo the directory name,
+# or nothing if $sha_sums_file is not found (always returns success, so it
+# is safe to use in command substitutions under "set -e").
+find_sums_dir() {
+  local dir="${1%/*}"
+  test "$dir" = "$1" && dir="."
+  while :;do
+    test -r "$dir/$sha_sums_file" && { echo "$dir"; return 0; }
+    test "$dir" = "/" -o "$dir" = "." && break
+    dir="${dir%/*}"
+    test -n "$dir" || dir="/"
+  done
+  return 0
+}
+
+# copy the $sha_sums_file (and its $sha_sums_file.sig) found for the given
+# file to $1, so that files copied to $1 can be verified against it there.
+copy_sums_to() {
+  local dest="$1" sums_dir
+  sums_dir="$(find_sums_dir "$2")"
+  test -n "$sums_dir" || return 0
+  cp "$sums_dir/$sha_sums_file" "$dest/" 2>/dev/null
+  test ! -r "$sums_dir/$sha_sums_file.sig" || cp "$sums_dir/$sha_sums_file.sig" "$dest/" 2>/dev/null
+  return 0
+}
+
+# verify that $1/$sha_sums_file is signed with the ed25519 public key given
+# in cksum_pkey. The signature is expected in $1/$sha_sums_file.sig, created
+# with: ssh-keygen -Y sign -f <ed25519-key> -n file SHA256SUMS
+verify_sums_sig() {
+  local sums_dir="$1" sums sig keytype keydata norm allowed
+  sums="$sums_dir/$sha_sums_file"
+  sig="$sums_dir/$sha_sums_file.sig"
+  test -r "$sums" || { echo "no $sums" >&2; return 1; }
+  test -r "$sig" || { echo "no $sig" >&2; return 1; }
+  command -v ssh-keygen >/dev/null 2>&1 || {
+    echo "ssh-keygen not found in ramdisk; rebuild it with CKSUM_SIG=1" >&2
+    return 1
+  }
+  # spaces of the public key are given as underscores on the command line
+  norm="$(echo "$cksum_pkey" | tr _ ' ')"
+  case "$norm" in
+    *" "*)
+      keytype="${norm%% *}"
+      keydata="${norm#* }"
+      keydata="${keydata%% *}"
+      ;;
+    *)
+      keytype="ssh-ed25519"
+      keydata="$norm"
+      ;;
+  esac
+  allowed="/tmp/.allowed_signers.$$"
+  echo "signer $keytype $keydata" >"$allowed"
+  printf "Verifying %s.sig with cksum_pkey .. " "$sha_sums_file" >&2
+  if ssh-keygen -Y verify -f "$allowed" -I signer -n file -s "$sig" <"$sums" >/dev/null 2>&1;then
+    echo "OK" >&2
+    rm -f "$allowed"
+    return 0
+  else
+    echo "FAILED" >&2
+    rm -f "$allowed"
+    return 1
+  fi
+}
+
 # verify checksums of used files against $sha_sums_file (default: SHA256SUMS)
 # located in the source directory of the file (or one of its parent dirs).
 # check_file_sums path1 path2 ...
 # paths stored in $sha_sums_file are relative to the directory containing it,
 # so the path used for verification is corrected to the real file path.
+# when cksum_pkey is set, verification is mandatory: the sums file must
+# exist, its signature must verify with the ed25519 public key cksum_pkey,
+# and there must be an entry for every checked file.
 check_file_sums() {
   local fname base line sum ok failed entry sums_dir sha_prog
   sha_prog="$(command -v sha256sum || echo /bin/busybox)"
   for fname;do
     base="${fname##*/}"
     # look for SHA256SUMS in the file's directory and its parents
-    sums_dir="${fname%/*}"
-    test "$sums_dir" = "$fname" && sums_dir="."
-    while :;do
-      test -r "$sums_dir/$sha_sums_file" && break
-      test "$sums_dir" = "/" -o "$sums_dir" = "." && break
-      sums_dir="${sums_dir%/*}"
-      test -n "$sums_dir" || sums_dir="/"
-    done
-    test -r "$sums_dir/$sha_sums_file" || continue
+    sums_dir="$(find_sums_dir "$fname")"
+    if test -z "$sums_dir";then
+      test -z "$cksum_pkey" || {
+        echo "no $sha_sums_file for $base" >&2
+        return 1
+      }
+      continue
+    fi
+    # with cksum_pkey the sums file must be signed with the given key;
+    # verify its signature once per sums file directory
+    if test -n "$cksum_pkey";then
+      case " $verified_sums_dirs " in
+        *" $sums_dir "*) ;;
+        *) verify_sums_sig "$sums_dir" || return 1
+           verified_sums_dirs="${verified_sums_dirs:+$verified_sums_dirs }$sums_dir" ;;
+      esac
+    fi
     # find the entry for this file in SHA256SUMS (match by basename,
     # ignoring any directory prefix stored in the sums file)
     line="$(awk -v f="$base" '{n=$NF; sub(/^.*\//,"",n); if(n==f){print; exit}}' "$sums_dir/$sha_sums_file")"
     test -n "$line" || {
+      test -z "$cksum_pkey" || {
+        echo "no $sha_sums_file entry for $base" >&2
+        return 1
+      }
       echo "WARNING: no $sha_sums_file entry for $base" >&2
       continue
     }
@@ -690,6 +779,7 @@ chained_mount () {
               echo -n "Copying $n .."
               cp "$lastpath_file" /live
               echo "ok."
+              test -z "$cksum_pkey" || copy_sums_to /live "$lastpath_file"
               check_file_sums "/live/$n"
               lastpath_file="/live/$n"
             }
@@ -707,6 +797,7 @@ chained_mount () {
             echo -n "Copying $n .."
             cp "$lastpath_file" /live
             echo "ok."
+            test -z "$cksum_pkey" || copy_sums_to /live "$lastpath_file"
             check_file_sums "/live/$n"
             lastpath_file="/live/$n"
           }
@@ -849,6 +940,7 @@ expand_vars() {
 
 copy_part() {
   local live="$1" part_comp="$2"
+  local src_comp="$part_comp"
   local part_src="${part_comp%/*}"
   part_src="${part_src#$live/src/}"
   test -e /tmp/.last-copy-part-src && test "x$(cat /tmp/.last-copy-part-src)" = "x$part_src" || {
@@ -873,7 +965,12 @@ copy_part() {
   test ! "x$copy_seconds" = "x0" || copy_size=""
   echo "ok. (${copy_seconds}s${copy_size:+, $(($copy_size/1024/$copy_seconds)) kB/s})" >&2
   test -z "$part_comp" || part_comp="$live/${part_comp##*/}"
-  test -z "$part_comp" || check_file_sums "$part_comp"
+  test -z "$part_comp" || {
+    # with cksum_pkey verification is mandatory: bring the sums file
+    # (and its signature) along, so the copy can be verified in $live too
+    test -z "$cksum_pkey" || copy_sums_to "$live" "$src_comp"
+    check_file_sums "$part_comp"
+  }
   echo "$part_comp"
 }
 

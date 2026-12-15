@@ -1,4 +1,5 @@
 /ramdisk*[0-9]
 /test.*
+/test-cksum.key*
 /*.sfs
 /*.img
